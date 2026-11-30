@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { logger } from '@librechat/data-schemas';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 
@@ -64,10 +65,12 @@ export async function withMCPImageDownload<T>(
   const timeout = AbortSignal.timeout(duration);
   const signal = download.signal ? AbortSignal.any([timeout, download.signal]) : timeout;
   return withTemporaryMCPImage(async (path) => {
+    const url = new URL('/api/mcp/media/download', origin);
     let mime: string;
     let size: number;
+    let receipt: string | null;
     try {
-      const response = await fetch(new URL('/api/mcp/media/download', origin), {
+      const response = await fetch(url, {
         headers: { 'X-Media-Download-Ticket': download.ticket, 'Accept-Encoding': 'identity' },
         redirect: 'error',
         signal,
@@ -107,9 +110,27 @@ export async function withMCPImageDownload<T>(
         }
       }
       await pipeline(chunks(), createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal });
+      receipt = response.headers.get('x-media-download-receipt');
     } catch (error) {
       if (error instanceof Error && error.message === 'image_target_unavailable') throw error;
       throw new Error('image_download_failed');
+    }
+    if (receipt && /^[0-9a-f]{64}$/.test(receipt)) {
+      try {
+        const received = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'X-Media-Download-Ticket': download.ticket,
+            'X-Media-Download-Receipt': receipt,
+          },
+          redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+        });
+        await received.body?.cancel();
+        if (received.status !== 204) throw new Error('Image receipt rejected');
+      } catch {
+        logger.warn('[mcp-image] Failed to confirm the completed download');
+      }
     }
     return await processFile(path, mime, size, signal);
   });

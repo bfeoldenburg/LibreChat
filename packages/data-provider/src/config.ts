@@ -5069,7 +5069,7 @@ export const configSchema = z.object({
           z.record(z.string().min(1).max(128), z.enum(['read', 'image_job'])),
         )
         .optional(),
-      /** Trusted FastAPI origin for server-side transfers of MCP-generated media. */
+      /** Trusted media MCP origin for server-side transfers of MCP-generated media. */
       mediaDownloadOrigin: z
         .string()
         .url()

@@ -9,6 +9,7 @@ afterEach(() => jest.restoreAllMocks());
 
 const origin = 'http://backend.invalid:8000';
 const ticket = 'synthetic-private-ticket';
+const receipt = 'ab'.repeat(32);
 
 it('stages separate chunks and atomically installs the complete original in local image storage', async () => {
   const original = Buffer.from('synthetic original bytes');
@@ -19,11 +20,18 @@ it('stages separate chunks and atomically installs the complete original in loca
       controller.close();
     },
   });
-  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(stream, {
-      headers: { 'Content-Type': 'image/png', 'Content-Length': String(original.length) },
-    }),
-  );
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      new Response(stream, {
+        headers: {
+          'Content-Type': 'image/png',
+          'Content-Length': String(original.length),
+          'X-Media-Download-Receipt': receipt,
+        },
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
   const publicPath = await mkdtemp(join(tmpdir(), 'librechat-local-image-'));
   let temporaryDirectory: string | undefined;
   try {
@@ -32,6 +40,17 @@ it('stages separate chunks and atomically installs the complete original in loca
       { ticket, expires_at: Date.now() + 5_000 },
       (path, mime, bytes) => {
         temporaryDirectory = dirname(path);
+        expect(fetchMock.mock.calls[1]).toMatchObject([
+          new URL('/api/mcp/media/download', origin),
+          {
+            method: 'POST',
+            headers: {
+              'X-Media-Download-Ticket': ticket,
+              'X-Media-Download-Receipt': receipt,
+            },
+            redirect: 'error',
+          },
+        ]);
         return saveGeneratedImagePath(
           FileSources.local,
           {},
@@ -57,9 +76,13 @@ it('stages separate chunks and atomically installs the complete original in loca
 });
 
 it('rejects an incomplete response before the storage callback', async () => {
-  jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
     new Response('one chunk', {
-      headers: { 'Content-Type': 'image/png', 'Content-Length': '18' },
+      headers: {
+        'Content-Type': 'image/png',
+        'Content-Length': '18',
+        'X-Media-Download-Receipt': receipt,
+      },
     }),
   );
   const store = jest.fn();
@@ -67,4 +90,5 @@ it('rejects an incomplete response before the storage callback', async () => {
     withMCPImageDownload(origin, { ticket, expires_at: Date.now() + 5_000 }, store),
   ).rejects.toThrow('image_download_failed');
   expect(store).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
