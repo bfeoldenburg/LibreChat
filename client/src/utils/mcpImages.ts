@@ -50,10 +50,13 @@ export function pendingMCPImages(message: Message, now: number): Pickup[] {
         pickup_expires_at?: number;
         resolution?: Pickup['resolution'];
       } | null = JSON.parse(tool.output);
+      const registered = result?.mcp_image_pickup === call.id;
       if (
         result?.acceptance !== 'confirmed' ||
-        (!legacy && result.mcp_image_pickup !== call.id) ||
-        (result.status !== 'queued' && result.status !== 'running') ||
+        (!legacy && !registered) ||
+        (result.status !== 'queued' &&
+          result.status !== 'running' &&
+          !(result.status === 'status_unknown' && registered)) ||
         typeof result.pickup_expires_at !== 'number' ||
         !Number.isSafeInteger(result.pickup_expires_at) ||
         result.pickup_expires_at <= now ||

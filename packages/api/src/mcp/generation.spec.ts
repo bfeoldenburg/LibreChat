@@ -4,7 +4,7 @@ import type { IUser, AppConfig } from '@librechat/data-schemas';
 import type { ImageFile } from 'librechat-data-provider';
 import type { AgentMCPToolInvoker } from './agent';
 import type { ImageStorageInput } from './images';
-import { createMCPImageInvoker, formatMCPImageJobResult } from './generation';
+import { createMCPImageInvoker, createMCPImagePickup, formatMCPImageJobResult } from './generation';
 import { isMCPToolResultError, markMCPToolResultError } from './status';
 import { createMCPImageInput } from './input';
 
@@ -389,7 +389,7 @@ it.each(['get_image_info', 'read_dimensions'])(
   },
 );
 
-it('marks a bound pending image for any configured image job tool name', async () => {
+it.each(['queued', 'status_unknown'])('registers %s for pickup', async (status) => {
   const h = harness(false);
   const expires = Date.now() + 60_000;
   const toolName = 'custom_resize';
@@ -400,7 +400,7 @@ it('marks a bound pending image for any configured image job tool name', async (
   });
   h.invokeTool.mockImplementation(async () => [
     JSON.stringify({
-      status: 'queued',
+      status,
       job_reference: 'a'.repeat(32),
       delivery_status: 'not_started',
       acceptance: 'confirmed',
@@ -433,11 +433,70 @@ it('marks a bound pending image for any configured image job tool name', async (
     context,
   );
   expect(JSON.parse(payload)).toMatchObject({
-    status: 'queued',
+    status,
     mcp_image_pickup: context.toolCallId,
     pickup_expires_at: expires,
   });
   expect(enqueuePickup).toHaveBeenCalledWith(
     expect.objectContaining({ toolCallId: context.toolCallId }),
+  );
+});
+
+it('continues polling through an unknown status and stores the same job on its original reply', async () => {
+  const h = harness();
+  const reference = 'a'.repeat(32);
+  const user = h.invocation.user!;
+  const key = JSON.stringify(['bfe-medien', reference]);
+  const callTool = h.manager.callTool;
+  callTool
+    .mockResolvedValueOnce([JSON.stringify({ status: 'status_unknown' }), undefined])
+    .mockResolvedValueOnce([
+      JSON.stringify({
+        status: 'image_ready',
+        delivery_status: 'pending',
+        job_reference: reference,
+      }),
+      { content: [{ type: 'image_url', image_url: { url: dataUrl } }] },
+    ]);
+  const { promise: settled, resolve } = Promise.withResolvers<void>();
+  const pickup = createMCPImagePickup({
+    intervalMs: 1,
+    deps: {
+      ...h.deps,
+      findJob: async () => ({
+        key,
+        messageId: context.messageId,
+        toolCallId: context.toolCallId,
+        fileId: 'stored-file',
+      }),
+      runWithScope: async (_scope, action) => action(),
+      getUser: async () => user,
+      canUseServers: async () => true,
+      getServerConfigs: async () => ({
+        'bfe-medien': { source: 'yaml', type: 'streamable-http', url: 'http://media.invalid' },
+      }),
+      getManager: () => h.manager,
+      getFlowManager: () => h.invocation.flowManager,
+      settlePickup: async () => resolve(),
+    },
+  });
+  pickup({
+    ...context,
+    userId: user.id,
+    serverName: 'bfe-medien',
+    reference,
+    expiresAt: Date.now() + 10_000,
+  });
+  await settled;
+  expect(callTool).toHaveBeenCalledTimes(2);
+  for (const [call] of callTool.mock.calls) {
+    expect(call).toMatchObject({
+      toolName: 'get_media_result',
+      toolArguments: { job_reference: reference },
+    });
+  }
+  expect(h.deps.saveImage).toHaveBeenCalledTimes(1);
+  expect(h.deps.saveImage).toHaveBeenCalledWith(
+    expect.objectContaining({ ...context, fileId: 'stored-file', dataUrl }),
   );
 });

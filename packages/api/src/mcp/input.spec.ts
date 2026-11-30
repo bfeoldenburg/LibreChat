@@ -2,16 +2,17 @@ import { Readable } from 'node:stream';
 import { FileContext } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
+  bindMCPCompletedImages,
+  getMCPAttachedImageContext,
+  getMCPImageCompletionContext,
+  getMCPRequestContext,
+} from './request';
+import {
   createMCPImageInput,
   MCPImageInputTooLargeError,
   readMCPImageFileIds,
   resolveMCPCompletedImage,
 } from './input';
-import {
-  bindMCPCompletedImages,
-  getMCPImageCompletionContext,
-  getMCPRequestContext,
-} from './request';
 
 const id = 'bc14b3b8-458e-456f-8677-f2da2b6f027e';
 const scope = { userId: 'a'.repeat(24), tenantId: 'tenant-a' };
@@ -33,6 +34,7 @@ it('takes only attachment IDs from the turn and reads the stored file', async ()
       file_id: { $in: ids },
       user: scope.userId,
       tenantId: scope.tenantId,
+      context: { $in: [FileContext.message_attachment, FileContext.image_generation] },
     }),
     null,
     expect.any(String),
@@ -44,6 +46,31 @@ it('takes only attachment IDs from the turn and reads the stored file', async ()
     file.filepath,
     expect.any(AbortSignal),
   );
+});
+
+it('tells the model about one selected tool-routed image without exposing its file ID', () => {
+  const req = {
+    body: { files: [id] },
+    config: {
+      mcpSettings: {
+        mediaImageAttachmentTools: { media: { upscale_image: 'image_job' as const } },
+      },
+    },
+  };
+  getMCPRequestContext(req);
+  const selected = { file_id: id, type: 'image/png', llmDeliveryPath: 'none' as const };
+  const other = { ...selected, file_id: '51fb56a7-9035-4b8f-b4f0-ac9169a0a746' };
+
+  expect(getMCPAttachedImageContext(req, [selected])).toMatch(/Omit image_reference/);
+  expect(getMCPAttachedImageContext(req, [selected])).not.toContain(id);
+  expect(getMCPAttachedImageContext(req, [other])).toBeUndefined();
+  expect(
+    getMCPAttachedImageContext(req, [{ ...selected, llmDeliveryPath: 'provider' }]),
+  ).toBeUndefined();
+
+  const multiple = { ...req, body: { files: [id, other.file_id] } };
+  getMCPRequestContext(multiple);
+  expect(getMCPAttachedImageContext(multiple, [selected, other])).toBeUndefined();
 });
 
 it('reads a stored image above the former size limit when the input selects it unambiguously', async () => {

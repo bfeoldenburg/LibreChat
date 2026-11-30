@@ -1830,9 +1830,8 @@ class BaseClient {
 
     /* The stored path records what upload time inferred from the endpoint it saw, and this
      * turn may be running somewhere else: audio stored as `provider` under Google reaches
-     * an encoder that emits nothing for OpenAI, delivering neither media nor text. An
-     * explicit chooser decision is the user's and survives, and a record predating the
-     * field keeps its legacy handling. */
+     * an encoder that emits nothing for OpenAI, delivering neither media nor text. The
+     * configured image exclusion also applies to legacy files and chosen provider routes. */
     for (const file of attachments) {
       /** @type {FileSources} */
       const source = file.source ?? FileSources.local;

@@ -25,6 +25,7 @@ const {
   createCachedTokenCounter,
   applyContextToAgent,
   bindMCPCompletedImages,
+  getMCPAttachedImageContext,
   getMCPImageCompletionContext,
   isMemoryAgentEnabled,
   recordCollectedUsage,
@@ -3105,7 +3106,10 @@ class AgentClient extends BaseClient {
      */
     const ephemeralAgent = this.options.req.body.ephemeralAgent;
     const mcpManager = getMCPManager();
-    const imageCompletionContext = getMCPImageCompletionContext(this.options.req);
+    const imageContexts = [
+      getMCPAttachedImageContext(this.options.req, requestAttachments),
+      getMCPImageCompletionContext(this.options.req),
+    ];
 
     const prepareRuntimeAgent = async (
       { agent, agentId },
@@ -3114,8 +3118,8 @@ class AgentClient extends BaseClient {
     ) => {
       normalizeInstructions(agent);
       const agentRunContextParts = [sharedRunContext];
-      if (imageCompletionContext && agent === this.options.agent) {
-        agentRunContextParts.push(imageCompletionContext);
+      if (agent === this.options.agent) {
+        agentRunContextParts.push(...imageContexts);
       }
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);

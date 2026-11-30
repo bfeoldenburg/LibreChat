@@ -4188,6 +4188,43 @@ describe('BaseClient', () => {
       expect(TestClient.addImageURLs).not.toHaveBeenCalled();
     });
 
+    test('keeps a saved image off the custom model request and still extracts PDF text', async () => {
+      const endpoint = 'BFE-DLM KI';
+      TestClient.options.req = {
+        config: {
+          fileConfig: {
+            endpoints: {
+              [endpoint]: {
+                defaultLLMDeliveryPath: {
+                  overrides: { 'image/*': 'none', 'application/pdf': 'text' },
+                },
+              },
+            },
+          },
+        },
+      };
+      TestClient.options.agent = routedAgent({ provider: EModelEndpoint.openAI, endpoint });
+      const image = { file_id: 'saved-image', type: 'image/png', source: 'local' };
+      const pdf = {
+        file_id: 'pdf',
+        type: 'application/pdf',
+        source: 'local',
+        llmDeliveryPath: 'provider',
+        text: 'Report',
+      };
+      const files = TestClient.resolveTurnAttachments([image, pdf]);
+      const message = {};
+
+      expect(files).toEqual([
+        { ...image, llmDeliveryPath: 'none' },
+        { ...pdf, llmDeliveryPath: 'text' },
+      ]);
+      expect(TestClient.getTextContextAttachments(files)).toEqual([files[1]]);
+      await expect(TestClient.processAttachments(message, files)).resolves.toEqual(files);
+      expect(message.image_urls).toBeUndefined();
+      expect(TestClient.addImageURLs).not.toHaveBeenCalled();
+    });
+
     test('does not inject extracted text after the current provider resolves none', () => {
       routeTo('none', ['application/pdf']);
       const file = {

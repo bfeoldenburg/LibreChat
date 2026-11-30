@@ -67,9 +67,6 @@ export function applyTurnDelivery<T extends TurnDeliveryFile>(
   }
   let changed = false;
   const result = files.map((file) => {
-    if (!hasInferredLLMDeliveryPath(file)) {
-      return file;
-    }
     const llmDeliveryPath = resolveTurnLLMDeliveryPath(routing, file, consumers);
     if (llmDeliveryPath == null || llmDeliveryPath === file.llmDeliveryPath) {
       return file;

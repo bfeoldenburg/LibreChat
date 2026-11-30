@@ -1,10 +1,12 @@
 import { logger } from '@librechat/data-schemas';
 import { Constants } from 'librechat-data-provider';
 
+import type { AppConfig } from '@librechat/data-schemas';
+import type { TFile } from 'librechat-data-provider';
 import type { MCPRuntimeRequestBody, RequestScopedMCPConnectionStore } from './types';
 import type { MCPImageHistoryRow } from './input';
 import type { RequestBody } from '~/types';
-import { collectMCPCompletedImages, readMCPImageFileIds } from './input';
+import { collectMCPCompletedImages, isMCPImageType, readMCPImageFileIds } from './input';
 
 export type { MCPRuntimeRequestBody } from './types';
 
@@ -288,8 +290,20 @@ export function getMCPImageCompletionContext(req?: object): string | undefined {
   return [
     'Image jobs completed in this conversation branch, in conversation order. These results supersede queued or running status for the same tool call.',
     JSON.stringify(results),
-    'When calling an image tool on a generated image, pass its image_reference. Ask which image the user means if the conversation does not identify it. For a new upload, omit image_reference.',
+    'When using a generated image from this list, pass its image_reference. Ask which image the user means if the conversation does not identify it. For an image attached to the current message, omit image_reference.',
   ].join('\n');
+}
+
+export function getMCPAttachedImageContext(
+  req: { config?: Pick<AppConfig, 'mcpSettings'> },
+  files: readonly Pick<TFile, 'file_id' | 'type' | 'llmDeliveryPath'>[],
+): string | undefined {
+  const tools = req.config?.mcpSettings?.mediaImageAttachmentTools;
+  const ids = findMCPRequestContext(req)?.mediaInputFileIds;
+  if (!tools || !Object.keys(tools).length || !ids?.length) return;
+  const images = files.filter((file) => ids.includes(file.file_id) && isMCPImageType(file.type));
+  if (images.length !== 1 || images[0].llmDeliveryPath !== 'none') return;
+  return 'The current message has one attached image available to image tools. Omit image_reference when using this attachment.';
 }
 
 export function getMCPRequestContext(

@@ -453,8 +453,10 @@ export function hasInferredLLMDeliveryPath(file: TurnDeliveryFile): boolean {
  * Delivery path for one attachment on one agent's turn.
  *
  * A record predating routing and a destination the user chose keep what they stored. An
- * inferred route re-resolves against the endpoint handling the turn. A `none` route leaves
- * the file for a tool; where the endpoint enables `textFallbackWithoutTools` and no tool this
+ * inferred route re-resolves against the endpoint handling the turn. When the endpoint
+ * routes an image MIME type to `none`, that also excludes native images saved before
+ * routing existed or with a provider destination. A `none` route leaves the file for a
+ * tool; where the endpoint enables `textFallbackWithoutTools` and no tool this
  * turn runs can read the file, the text extracted at upload is delivered rather than the file
  * reaching nothing. Consumers left undefined are unknown and not judged, as in
  * {@link resolveUploadDestination}.
@@ -470,13 +472,24 @@ export function resolveTurnLLMDeliveryPath(
   file: TurnDeliveryFile,
   consumers?: TurnFileConsumers,
 ): TDefaultLLMDeliveryPath | undefined {
-  if (routing == null || !hasInferredLLMDeliveryPath(file)) {
-    return isLLMDeliveryPath(file.llmDeliveryPath) ? file.llmDeliveryPath : undefined;
+  const stored = isLLMDeliveryPath(file.llmDeliveryPath) ? file.llmDeliveryPath : undefined;
+  if (routing == null) {
+    return stored;
   }
-  const { endpointConfig } = routing;
+  const { endpointConfig, fileConfig } = routing;
+  const excludesImage =
+    file.type?.startsWith('image/') &&
+    resolveDefaultLLMDeliveryPath(
+      file.type,
+      endpointConfig?.defaultLLMDeliveryPath,
+      fileConfig?.defaultLLMDeliveryPath,
+    ) === 'none';
+  if (!hasInferredLLMDeliveryPath(file) && (!excludesImage || stored != null)) {
+    return excludesImage && stored !== 'text' ? 'none' : stored;
+  }
   /* Conversion changes the stored type, so use the type routing originally saw. */
   const mimeType = file.metadata?.routingMimeType ?? file.type ?? '';
-  const path = resolveUploadLLMDeliveryPath({ mimeType, ...routing });
+  const path = excludesImage ? 'none' : resolveUploadLLMDeliveryPath({ mimeType, ...routing });
   const hasFallbackText = typeof file.text === 'string' && file.text.length > 0;
   if (
     path === 'none' &&

@@ -1061,6 +1061,22 @@ describe('resolveTurnLLMDeliveryPath', () => {
     ).toBeUndefined();
   });
 
+  it('applies image exclusion to legacy and chosen native images', () => {
+    const file = { type: 'image/png' };
+    const routing: Partial<TurnDeliveryRouting> = {
+      endpointConfig: {
+        legacyFileUploadUX: true,
+        defaultLLMDeliveryPath: { overrides: { 'image/*': 'none', 'image/jpeg': 'provider' } },
+      },
+    };
+    const chosen = { ...file, llmDeliveryPath: 'provider', metadata: { destinationChosen: true } };
+    expect(resolveStoredTurnPath(routing, file)).toBe('none');
+    expect(resolveStoredTurnPath(routing, chosen)).toBe('none');
+    expect(resolveStoredTurnPath(routing, { ...chosen, llmDeliveryPath: 'text' })).toBe('text');
+    expect(resolveStoredTurnPath(routing, { ...chosen, type: 'image/jpeg' })).toBe('provider');
+    expect(resolveStoredTurnPath({ endpoint: 'openAI' }, file)).toBeUndefined();
+  });
+
   it('does not fall back from a route that already reaches the model', () => {
     expect(
       resolveTurnLLMDeliveryPath({

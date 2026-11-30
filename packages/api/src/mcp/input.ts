@@ -12,6 +12,10 @@ import { walkBranch } from '~/messages/history';
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const FILE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+export function isMCPImageType(type?: string): boolean {
+  return type != null && IMAGE_TYPES.includes(type);
+}
+
 export class MCPImageInputTooLargeError extends Error {}
 
 type InputFile = Pick<IMongoFile, 'source' | 'filepath' | 'storageKey' | 'bytes'>;
@@ -191,7 +195,7 @@ export function createMCPImageInput({
       file_id: { $in: readonly string[] };
       user: string;
       tenantId: string | null;
-      context: FileContext;
+      context: FileContext | { $in: FileContext[] };
       type: { $in: string[] };
       conversationId?: string;
       messageId?: string;
@@ -225,7 +229,9 @@ export function createMCPImageInput({
         file_id: { $in: image ? [image.fileId] : fileIds },
         user: scope.userId,
         tenantId: scope.tenantId ?? null,
-        context: image ? FileContext.image_generation : FileContext.message_attachment,
+        context: image
+          ? FileContext.image_generation
+          : { $in: [FileContext.message_attachment, FileContext.image_generation] },
         ...(image && { conversationId: image.conversationId, messageId: image.messageId }),
         type: { $in: IMAGE_TYPES },
         'storageOperations.deleting': { $exists: false },
@@ -259,6 +265,6 @@ export function createMCPImageInput({
         throw error;
       });
     const type = sniffImageMimeType(buffer);
-    if (type && IMAGE_TYPES.includes(type)) return buffer.toString('base64');
+    if (isMCPImageType(type)) return buffer.toString('base64');
   };
 }

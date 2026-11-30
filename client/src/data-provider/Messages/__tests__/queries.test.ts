@@ -654,9 +654,13 @@ describe('useGetMessagesByConvoId', () => {
 });
 
 describe('background MCP image delivery in an open chat', () => {
-  it.each([true, false])(
-    'refreshes after the stream and stops when settled (attachment %s)',
-    async (stored) => {
+  it.each([
+    { stored: true, status: 'running', legacy: true },
+    { stored: false, status: 'running', legacy: false },
+    { stored: true, status: 'status_unknown', legacy: false },
+  ])(
+    'refreshes $status after the stream and stops when settled (attachment $stored)',
+    async ({ stored, status, legacy }) => {
       jest.useFakeTimers();
       focusManager.setFocused(true);
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -664,11 +668,11 @@ describe('background MCP image delivery in an open chat', () => {
       const messageId = 'original-reply';
       const toolCallId = 'qwen-call';
       const expiresAt = Date.now() + 60_000;
-      const name = `${stored ? 'generate_image' : 'custom_resize'}${Constants.mcp_delimiter}bfe-medien`;
+      const name = `${legacy ? 'generate_image' : 'custom_resize'}${Constants.mcp_delimiter}bfe-medien`;
       const output = JSON.stringify({
-        status: 'running',
+        status,
         acceptance: 'confirmed',
-        ...(stored ? {} : { mcp_image_pickup: toolCallId }),
+        ...(legacy ? {} : { mcp_image_pickup: toolCallId }),
         pickup_expires_at: expiresAt,
       });
       const reply = message({
@@ -678,7 +682,7 @@ describe('background MCP image delivery in an open chat', () => {
         content: [
           {
             type: ContentTypes.TOOL_CALL,
-            tool_call: stored
+            tool_call: legacy
               ? { id: toolCallId, name, args: '{}', output }
               : { id: toolCallId, type: 'function', function: { name, arguments: '{}', output } },
           },

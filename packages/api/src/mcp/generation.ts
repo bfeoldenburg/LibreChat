@@ -120,7 +120,7 @@ const startedSchema = z.looseObject({
   delivery_status: z.enum(['not_started', 'pending', 'failed']),
 });
 const pickupSchema = z.object({
-  status: z.enum(['queued', 'running', 'image_ready']),
+  status: z.enum(['queued', 'running', 'status_unknown', 'image_ready']),
   acceptance: z.literal('confirmed'),
   pickup_expires_at: z.number().int().positive(),
   resolution: z
@@ -132,6 +132,7 @@ const statusSchema = z.object({ status: z.string() });
 const pickupRetryStatuses = new Set([
   'queued',
   'running',
+  'status_unknown',
   'backend_unavailable',
   'image_download_failed',
   'image_storage_failed',
