@@ -2,11 +2,16 @@ import { Readable } from 'node:stream';
 import { FileContext } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
+  createMCPImageInput,
+  MCPImageInputTooLargeError,
+  readMCPImageFileIds,
+  resolveMCPCompletedImage,
+} from './input';
+import {
   bindMCPCompletedImages,
   getMCPImageCompletionContext,
   getMCPRequestContext,
 } from './request';
-import { createMCPImageInput, readMCPImageFileIds } from './input';
 
 const id = 'bc14b3b8-458e-456f-8677-f2da2b6f027e';
 const scope = { userId: 'a'.repeat(24), tenantId: 'tenant-a' };
@@ -41,16 +46,79 @@ it('takes only attachment IDs from the turn and reads the stored file', async ()
   );
 });
 
-it('skips transfer when there is no unique owned image and bounds actual bytes read', async () => {
-  const getFiles = jest.fn(async () => [file, file]);
-  const readStoredImage = jest.fn(async () => Readable.from([Buffer.alloc(4 * 1024 * 1024 + 1)]));
+it('reads a stored image above the former size limit when the input selects it unambiguously', async () => {
+  const largeImage = Buffer.alloc(5 * 1024 * 1024);
+  image.copy(largeImage);
+  const largeFile = { ...file, bytes: largeImage.length };
+  const getFiles = jest.fn(async () => [file, largeFile]);
+  const readStoredImage = jest.fn(async () => Readable.from([largeImage]));
   const input = createMCPImageInput({ getFiles, readStoredImage });
 
   await expect(input(scope, [id], {} as AppConfig)).resolves.toBeUndefined();
   expect(readStoredImage).not.toHaveBeenCalled();
 
-  getFiles.mockResolvedValueOnce([file]);
-  await expect(input(scope, [id], {} as AppConfig)).rejects.toThrow();
+  getFiles.mockResolvedValueOnce([largeFile]);
+  await expect(input(scope, [id], {} as AppConfig)).resolves.toBe(largeImage.toString('base64'));
+});
+
+it('enforces an explicitly configured limit on the stored size and streamed bytes', async () => {
+  const getFiles = jest.fn(async () => [file]);
+  const readStoredImage = jest.fn(async () => Readable.from([image, image]));
+  const input = createMCPImageInput({ getFiles, readStoredImage });
+  const config = { mcpSettings: { mediaImageInputMaxBytes: image.length } } as AppConfig;
+
+  getFiles.mockResolvedValueOnce([{ ...file, bytes: image.length + 1 }]);
+  await expect(input(scope, [id], config)).rejects.toThrow(MCPImageInputTooLargeError);
+  expect(readStoredImage).not.toHaveBeenCalled();
+
+  await expect(input(scope, [id], config)).rejects.toThrow(MCPImageInputTooLargeError);
+  readStoredImage.mockResolvedValueOnce(Readable.from([image]));
+  await expect(input(scope, [id], config)).resolves.toBe(image.toString('base64'));
+});
+
+it('recovers a stored image from a prior tool receipt only with its private job binding', () => {
+  const req = { body: {} };
+  const request = getMCPRequestContext(req);
+  const display = '51fb56a7-9035-4b8f-b4f0-ac9169a0a746';
+  const row = {
+    messageId: 'original',
+    isCreatedByUser: false,
+    content: [
+      {
+        type: 'tool_call',
+        tool_call: {
+          id: 'generate',
+          output: JSON.stringify({
+            job_reference: 'a'.repeat(32),
+            status: 'stored',
+            delivery_status: 'stored',
+            file_id: id,
+            display_file_id: display,
+            resolution: { width: 1024, height: 1024 },
+          }),
+        },
+      },
+    ],
+  };
+  bindMCPCompletedImages(req, [row], 'conversation', 'original');
+  expect(getMCPImageCompletionContext(req)).toBeUndefined();
+
+  bindMCPCompletedImages(
+    req,
+    [{ ...row, mcpImageJobs: [{ fileId: id, key: 'job', toolCallId: 'generate' }] }],
+    'conversation',
+    'original',
+  );
+  expect(getMCPImageCompletionContext(req)).toContain(`"image_reference":"mcp-image-${id}"`);
+  expect(
+    resolveMCPCompletedImage(request?.mediaCompletedImages, `mcp-image-${display}`),
+  ).toMatchObject({
+    fileId: id,
+    messageId: row.messageId,
+    toolCallId: 'generate',
+    width: 1024,
+    height: 1024,
+  });
 });
 
 it('reports completed images on the active branch with their originating tool calls', () => {

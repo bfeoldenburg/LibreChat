@@ -1251,7 +1251,7 @@ class BaseClient {
     return responseMessage;
   }
 
-  async loadHistory(conversationId, parentMessageId = null) {
+  async loadHistory(conversationId, parentMessageId = null, { includeMCPImageJobs = false } = {}) {
     logger.debug('[BaseClient] Loading history:', { conversationId, parentMessageId });
 
     /** No message has the root sentinel as its id, so the chain walk from it is empty. */
@@ -1259,18 +1259,19 @@ class BaseClient {
       return [];
     }
 
-    const messages = await loadHistoryRows({
+    const rows = await loadHistoryRows({
       getMessages: db.getMessages,
       user: this.user,
       conversationId,
       parentMessageId,
       request: this.options?.req,
+      includeMCPImageJobs,
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
-    this.onHistoryLoaded?.(messages);
+    this.onHistoryLoaded?.(rows);
 
-    if (messages.length === 0) {
+    if (rows.length === 0) {
       return [];
     }
 
@@ -1279,6 +1280,9 @@ class BaseClient {
       mapMethod = this.getMessageMapMethod();
     }
 
+    const messages = includeMCPImageJobs
+      ? rows.map(({ mcpImageJobs: _mcpImageJobs, ...message }) => message)
+      : rows;
     let _messages = this.constructor.getMessagesForConversation({
       messages,
       parentMessageId,

@@ -2299,6 +2299,19 @@ describe('allowedAddressesSchema', () => {
       ).toBe(false);
     });
 
+    it('accepts an optional MCP image input limit in bytes', () => {
+      const config = (value?: number | null) => ({
+        version: '1.0',
+        mcpSettings: { mediaImageInputMaxBytes: value },
+      });
+      expect(configSchema.parse(config()).mcpSettings?.mediaImageInputMaxBytes).toBeUndefined();
+      expect(configSchema.parse(config(null)).mcpSettings?.mediaImageInputMaxBytes).toBeNull();
+      expect(configSchema.parse(config(8388608)).mcpSettings?.mediaImageInputMaxBytes).toBe(
+        8388608,
+      );
+      expect(configSchema.safeParse(config(0)).success).toBe(false);
+    });
+
     it('defaults and validates MCP catalog recovery controls', () => {
       const defaults = configSchema.parse({ version: '1.0', mcpSettings: {} });
       expect(defaults.mcpSettings?.catalogRecovery).toEqual({

@@ -224,16 +224,37 @@ describe('AgentClient retained answers', () => {
     req.config.mcpSettings = { mediaImageAttachmentTools: { media: { get_image_info: 'read' } } };
     const fileId = 'bc14b3b8-458e-456f-8677-f2da2b6f027e';
     const rows = compactedBranch();
-    rows.find((row) => row.messageId === 'a1').attachments = [
-      { file_id: fileId, toolCallId: 'generating-call', metadata: { mcpImage: true } },
+    const source = rows.find((row) => row.messageId === 'a1');
+    source.mcpImageJobs = [{ fileId, toolCallId: 'generating-call', key: 'private-job' }];
+    source.content.push({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'generating-call',
+        name: 'generate_image',
+        output: JSON.stringify({
+          job_reference: 'a'.repeat(32),
+          status: 'stored',
+          delivery_status: 'stored',
+          file_id: fileId,
+          display_file_id: fileId,
+        }),
+      },
+    });
+    rows.find((row) => row.messageId === 'a2').mcpImageJobs = [
+      { fileId, toolCallId: 'unrelated', key: 'also-private' },
     ];
     getMessages.mockResolvedValue(rows);
     getMCPRequestContext(req);
 
     const history = await client.loadHistory('convo-123', 'a2');
     expect(history.map((row) => row.messageId)).toEqual(['a2']);
+    expect(history[0]).not.toHaveProperty('mcpImageJobs');
     await client.buildMessages([...history, latestUserMessage()], 'u3', {});
     expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledWith(
+      expect.any(Object),
+      '+privateTextTokens +mcpImageJobs',
+    );
     expect(client.options.agent.additional_instructions).toContain(
       `"image_reference":"mcp-image-${fileId}","status":"image_ready","tool_call_id":"generating-call"`,
     );

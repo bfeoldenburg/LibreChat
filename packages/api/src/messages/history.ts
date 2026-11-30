@@ -113,12 +113,14 @@ export async function loadHistoryRows<T>({
   conversationId,
   parentMessageId,
   request,
+  includeMCPImageJobs = false,
 }: {
   getMessages: (filter: HistoryFilter, select: string) => Promise<T[] | null | undefined>;
   user?: string | null;
   conversationId: string;
   parentMessageId?: string | null;
   request?: BranchLinksCarrier | null;
+  includeMCPImageJobs?: boolean;
 }): Promise<T[]> {
   const links = request?.branchLinks;
   if (request != null) {
@@ -127,5 +129,6 @@ export async function loadHistoryRows<T>({
   const ids = selectBranchIds(links, user, conversationId, parentMessageId);
   const filter: HistoryFilter =
     ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
-  return (await getMessages(filter, HISTORY_SELECT)) ?? [];
+  const select = includeMCPImageJobs ? `${HISTORY_SELECT} +mcpImageJobs` : HISTORY_SELECT;
+  return (await getMessages(filter, select)) ?? [];
 }

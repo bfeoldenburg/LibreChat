@@ -1,10 +1,12 @@
-import { FileSources } from 'librechat-data-provider';
+import { Readable } from 'node:stream';
+import { FileContext, FileSources } from 'librechat-data-provider';
 import type { IUser, AppConfig } from '@librechat/data-schemas';
 import type { ImageFile } from 'librechat-data-provider';
 import type { AgentMCPToolInvoker } from './agent';
 import type { ImageStorageInput } from './images';
 import { createMCPImageInvoker, formatMCPImageJobResult } from './generation';
 import { isMCPToolResultError, markMCPToolResultError } from './status';
+import { createMCPImageInput } from './input';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const context = { conversationId, messageId: 'trusted-answer', toolCallId: 'qwen-call' };
@@ -108,10 +110,82 @@ it('saves the existing result message before local image storage and reports sto
   });
   const first = await h.call(h.manager, h.invocation, context);
   expect(JSON.parse(first[0]).delivery_status).toBe('stored');
+  expect(JSON.parse(first[0]).image_reference).toBe(
+    `mcp-image-${h.deps.saveImage.mock.calls[0][0].fileId}`,
+  );
   expect(first[1]?.content).toBeUndefined();
   expect(first[1]?.nativeImageFiles).toHaveLength(1);
   await h.call(h.manager, h.invocation, context);
   expect(h.deps.saveImage.mock.calls[0][0].fileId).toBe(h.deps.saveImage.mock.calls[1][0].fileId);
+});
+
+it('forwards the exact image just stored using the returned reference on the same turn', async () => {
+  const h = harness();
+  const bytes = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+  const displayId = '51fb56a7-9035-4b8f-b4f0-ac9169a0a746';
+  const mediaImageAttachmentTools = { 'bfe-medien': { upscale_image: 'image_job' as const } };
+  h.deps.getAppConfig.mockResolvedValue({
+    ...appConfig,
+    mcpSettings: { mediaImageAttachmentTools },
+  });
+  h.deps.saveImage.mockImplementationOnce(
+    async ({ fileId }) =>
+      ({
+        file_id: displayId,
+        metadata: {
+          mcpImage: true,
+          imageOriginalFileId: fileId,
+          originalFile: { type: 'image/png' },
+        },
+      }) as ImageFile,
+  );
+  const getFiles = jest.fn(async () => [
+    { source: FileSources.local, filepath: '/images/original.png', bytes: bytes.length },
+  ]);
+  const loadInput = createMCPImageInput({
+    getFiles,
+    readStoredImage: async () => Readable.from([bytes]),
+  });
+  const call = createMCPImageInvoker({
+    invokeTool: h.invokeTool,
+    deps: { ...h.deps, loadInput },
+    mediaImageAttachmentTools,
+  });
+  const invocation = {
+    ...h.invocation,
+    serverConfig: {
+      source: 'yaml' as const,
+      type: 'streamable-http' as const,
+      url: 'http://media.invalid',
+    },
+    requestScopedConnections: { connections: new Map(), pending: new Map() },
+  };
+  const stored = await call(h.manager, invocation, context);
+  const { image_reference, file_id } = JSON.parse(stored[0]);
+  expect(image_reference).toBe(`mcp-image-${file_id}`);
+  expect(file_id).not.toBe(displayId);
+
+  h.invokeTool.mockResolvedValueOnce(['{}', undefined]);
+  await call(
+    h.manager,
+    { ...invocation, toolName: 'upscale_image', toolArguments: { image_reference } },
+    { ...context, toolCallId: 'resize' },
+  );
+  expect(getFiles).toHaveBeenCalledWith(
+    expect.objectContaining({
+      file_id: { $in: [file_id] },
+      user: invocation.user?.id,
+      context: FileContext.image_generation,
+      conversationId,
+      messageId: context.messageId,
+    }),
+    null,
+    expect.any(String),
+    2,
+  );
+  expect(h.invokeTool.mock.calls[1][1].requestMeta?.()).toMatchObject({
+    'librechat/image-input': bytes.toString('base64'),
+  });
 });
 it('does not save for missing, user-authored or conflicting result messages', async () => {
   const h = harness();
@@ -290,9 +364,12 @@ it.each(['get_image_info', 'read_dimensions'])(
       undefined,
       first,
     );
-    for (const toolArguments of [{}, { image_reference: 'unknown' }]) {
+    for (const [toolArguments, status] of [
+      [{}, 'image_input_unavailable'],
+      [{ image_reference: 'unknown' }, 'image_reference_unavailable'],
+    ] as const) {
       const result = await call(h.manager, { ...invocation, toolArguments }, context);
-      expect(result?.[0]).toContain('image_input_unavailable');
+      expect(result?.[0]).toContain(status);
     }
     expect(h.invokeTool).toHaveBeenCalledTimes(1);
     expect(h.deps.bindJob).not.toHaveBeenCalled();

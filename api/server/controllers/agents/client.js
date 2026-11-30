@@ -2373,8 +2373,12 @@ class AgentClient extends BaseClient {
       });
       return [];
     }
-    const messages = await super.loadHistory(conversationId, parentMessageId);
-    if (this.options.req?.config?.mcpSettings?.mediaImageAttachmentTools) {
+    const includeMCPImageJobs =
+      this.options.req?.config?.mcpSettings?.mediaImageAttachmentTools != null;
+    const messages = await super.loadHistory(conversationId, parentMessageId, {
+      includeMCPImageJobs,
+    });
+    if (includeMCPImageJobs) {
       bindMCPCompletedImages(
         this.options.req,
         this.loadedHistoryRows ?? [],

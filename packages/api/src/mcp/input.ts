@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import getStream from 'get-stream';
 import { addAbortSignal } from 'node:stream';
-import { FileContext } from 'librechat-data-provider';
+import { ContentTypes, FileContext } from 'librechat-data-provider';
 import type { AppConfig, IMessage, IMongoFile } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import { configuredRequestBudget } from '~/utils/timeouts';
@@ -9,9 +9,10 @@ import { resolveDownloadPath } from '~/storage/path';
 import { sniffImageMimeType } from '~/files/mime';
 import { walkBranch } from '~/messages/history';
 
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const FILE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export class MCPImageInputTooLargeError extends Error {}
 
 type InputFile = Pick<IMongoFile, 'source' | 'filepath' | 'storageKey' | 'bytes'>;
 type InputScope = { userId: string; tenantId?: string; conversationId?: string };
@@ -24,6 +25,8 @@ export type MCPImageHistoryRow = Pick<
   | 'expiredAt'
   | 'files'
   | 'attachments'
+  | 'content'
+  | 'mcpImageJobs'
 >;
 export type MCPCompletedImage = {
   fileId: string;
@@ -32,6 +35,7 @@ export type MCPCompletedImage = {
   toolCallId?: string;
   width?: number;
   height?: number;
+  displayFileId?: string;
 };
 
 const dimensions = {
@@ -55,37 +59,111 @@ const generatedImage = z.object({
       .catch(undefined),
   }),
 });
+const storedImageOutput = z.object({
+  status: z.literal('stored'),
+  delivery_status: z.literal('stored'),
+  job_reference: z.string().regex(/^[0-9a-f]{32}$/),
+  file_id: z.string().regex(FILE_ID),
+  display_file_id: z.string().regex(FILE_ID),
+  resolution: z.object(dimensions).optional(),
+});
+const storedImagePart = z.object({
+  type: z.literal(ContentTypes.TOOL_CALL),
+  tool_call: z.object({ id: generatedImage.shape.toolCallId, output: z.string().max(4096) }),
+});
+
+export function mcpImageReference(id: string): string {
+  return `mcp-image-${id}`;
+}
+
+export function addMCPCompletedImage(
+  images: Map<string, MCPCompletedImage>,
+  item: unknown,
+  conversationId: string,
+  messageId: string,
+): void {
+  const parsed = generatedImage.safeParse(item);
+  if (!parsed.success) return;
+  const { file_id, metadata, width, height, toolCallId } = parsed.data;
+  const original = metadata.originalFile;
+  const originalId = metadata.imageOriginalFileId;
+  const useOriginal = original && originalId && IMAGE_TYPES.includes(original.type);
+  images.set(mcpImageReference(originalId ?? file_id), {
+    fileId: useOriginal ? originalId : file_id,
+    displayFileId: file_id,
+    messageId,
+    conversationId,
+    toolCallId,
+    width: useOriginal ? original.width : width,
+    height: useOriginal ? original.height : height,
+  });
+}
+
+function readStoredMCPImage(part: unknown) {
+  const parsed = storedImagePart.safeParse(part);
+  if (!parsed.success) return;
+  const { id, output } = parsed.data.tool_call;
+  try {
+    const result = storedImageOutput.safeParse(JSON.parse(output));
+    if (result.success) return { ...result.data, toolCallId: id };
+  } catch {
+    // Ordinary tool outputs need not be JSON.
+  }
+}
 
 /** The host-written attachments are the durable record of successful delivery. */
 export function collectMCPCompletedImages(
   rows: readonly MCPImageHistoryRow[],
   conversationId: string,
   parentMessageId: string,
-): ReadonlyMap<string, MCPCompletedImage> {
+): Map<string, MCPCompletedImage> {
   const images = new Map<string, MCPCompletedImage>();
   const now = Date.now();
   for (const row of walkBranch(rows, parentMessageId).reverse()) {
     if (row.isCreatedByUser !== false || row.isUserSubmitted === true) continue;
     if (row.expiredAt != null && new Date(row.expiredAt).getTime() <= now) continue;
     for (const item of [...(row.files ?? []), ...(row.attachments ?? [])]) {
-      const parsed = generatedImage.safeParse(item);
-      if (!parsed.success) continue;
-      const { file_id, metadata, width, height, toolCallId } = parsed.data;
-      const original = metadata.originalFile;
-      const originalId =
-        original && IMAGE_TYPES.includes(original.type) && metadata.imageOriginalFileId;
-      const size = originalId ? original : { width, height };
-      images.set(`mcp-image-${file_id}`, {
-        fileId: originalId || file_id,
+      addMCPCompletedImage(images, item, conversationId, row.messageId);
+    }
+    if (!row.mcpImageJobs?.length) continue;
+    // The tool result can outlive its attachment metadata. Require the matching private job
+    // binding as well as the storage receipt before putting that file back in the model context.
+    for (const part of row.content ?? []) {
+      const result = readStoredMCPImage(part);
+      if (
+        !result ||
+        !row.mcpImageJobs.some(
+          (job) => job.fileId === result.file_id && job.toolCallId === result.toolCallId,
+        )
+      )
+        continue;
+      const reference = mcpImageReference(result.file_id);
+      if (images.has(reference)) continue;
+      images.set(reference, {
+        fileId: result.file_id,
+        displayFileId: result.display_file_id,
         messageId: row.messageId,
         conversationId,
-        toolCallId,
-        width: size?.width,
-        height: size?.height,
+        toolCallId: result.toolCallId,
+        width: result.resolution?.width,
+        height: result.resolution?.height,
       });
     }
   }
   return images;
+}
+
+export function resolveMCPCompletedImage(
+  images: ReadonlyMap<string, MCPCompletedImage> | undefined,
+  reference: string,
+): MCPCompletedImage | undefined {
+  const image = images?.get(reference);
+  if (image) return image;
+  for (const candidate of images?.values() ?? []) {
+    if (candidate.displayFileId && mcpImageReference(candidate.displayFileId) === reference) {
+      return candidate;
+    }
+  }
 }
 
 export function readMCPImageFileIds(req: object): string[] {
@@ -163,7 +241,9 @@ export function createMCPImageInput({
     );
     if (files?.length !== 1) return;
     const file = files[0];
-    if (file.bytes > MAX_IMAGE_BYTES || (!file.storageKey && !file.filepath)) return;
+    const maxBytes = config.mcpSettings?.mediaImageInputMaxBytes ?? undefined;
+    if (maxBytes != null && file.bytes > maxBytes) throw new MCPImageInputTooLargeError();
+    if (!file.storageKey && !file.filepath) return;
     const budget = configuredRequestBudget(config, 'imageFetchMs', signal);
     budget.signal.throwIfAborted();
     const stream = await readStoredImage(
@@ -172,9 +252,12 @@ export function createMCPImageInput({
       resolveDownloadPath(file),
       budget.signal,
     );
-    const buffer = await getStream.buffer(addAbortSignal(budget.signal, stream), {
-      maxBuffer: MAX_IMAGE_BYTES,
-    });
+    const buffer = await getStream
+      .buffer(addAbortSignal(budget.signal, stream), { maxBuffer: maxBytes ?? Infinity })
+      .catch((error: unknown) => {
+        if (error instanceof getStream.MaxBufferError) throw new MCPImageInputTooLargeError();
+        throw error;
+      });
     const type = sniffImageMimeType(buffer);
     if (type && IMAGE_TYPES.includes(type)) return buffer.toString('base64');
   };

@@ -727,6 +727,7 @@ actions:
 #   apps: true
 #   # Forward one owned image from the current turn to these tools on a YAML-defined MCP server.
 #   # Use read for direct results and image_job for tools that support native image job pickup.
+#   # mediaImageInputMaxBytes: 8388608 # optional limit in bytes before Base64 encoding
 #   mediaImageAttachmentTools:
 #     my-media-server:
 #       get_image_info: read

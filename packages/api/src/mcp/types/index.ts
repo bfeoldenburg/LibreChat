@@ -341,7 +341,7 @@ export interface RequestScopedMCPConnectionStore {
   /** Uploaded file IDs captured from the current chat turn. */
   mediaInputFileIds?: readonly string[];
   /** Host-delivered images on the conversation branch selected for this request. */
-  mediaCompletedImages?: ReadonlyMap<string, MCPCompletedImage>;
+  mediaCompletedImages?: Map<string, MCPCompletedImage>;
   connections: Map<string, unknown>;
   pending: Map<string, Promise<unknown>>;
   disposeConnection?: (connectionKey: string, connection: unknown) => Promise<void>;

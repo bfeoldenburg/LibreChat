@@ -5060,6 +5060,8 @@ export const configSchema = z.object({
     .prefault({}),
   mcpSettings: z
     .object({
+      /** Optional decoded byte limit for images forwarded to MCP tools. */
+      mediaImageInputMaxBytes: z.number().int().positive().nullish(),
       /** Image attachment forwarding modes by YAML server name and upstream tool name. */
       mediaImageAttachmentTools: z
         .record(

@@ -12,6 +12,12 @@ import type {
 import type { AgentMCPToolInvoker } from './agent';
 import type { ImageStorageInput } from './images';
 import type { MCPCompletedImage } from './input';
+import {
+  addMCPCompletedImage,
+  MCPImageInputTooLargeError,
+  mcpImageReference,
+  resolveMCPCompletedImage,
+} from './input';
 import { isMCPToolResultError, markMCPToolResultError } from './status';
 import { formatToolContent } from './parsers';
 
@@ -175,6 +181,8 @@ function lookupError(
   tool: string,
   status:
     | 'image_input_unavailable'
+    | 'image_input_too_large'
+    | 'image_reference_unavailable'
     | 'job_unavailable'
     | 'invalid_parameters'
     | 'backend_unavailable'
@@ -182,7 +190,11 @@ function lookupError(
 ): FormattedToolResponse {
   const messages = {
     image_input_unavailable:
-      'Das Bild ist für diesen Aufruf nicht verfügbar. Verwende die Referenz eines fertigen Bildes in diesem Chat-Zweig oder hänge genau ein PNG-, JPEG- oder WebP-Bild bis 4 MiB an.',
+      'Das Bild ist für diesen Aufruf nicht verfügbar. Verwende die Referenz eines fertigen Bildes in diesem Chat-Zweig oder hänge genau ein PNG-, JPEG- oder WebP-Bild an.',
+    image_input_too_large:
+      'Das ausgewählte Bild überschreitet die konfigurierte Größenobergrenze für die Bildübergabe.',
+    image_reference_unavailable:
+      'Für diese Referenz ist in diesem Chat-Zweig kein fertiges Bild hinterlegt.',
     job_unavailable: 'Dieser Bildauftrag ist nicht verfügbar. Keinen Ersatzauftrag starten.',
     invalid_parameters: 'Nur die öffentliche Auftragsreferenz job_reference angeben.',
     backend_unavailable:
@@ -262,6 +274,7 @@ async function storeResult(
   target: Omit<ImageStorageInput, 'dataUrl' | 'download'>,
   saveImage: Dependencies['saveImage'],
   signal?: AbortSignal,
+  onStored?: (image: ImageFile) => void,
 ): Promise<FormattedToolResponse> {
   const transfer = result[1]?.mediaDownload;
   const image = result[1]?.content?.[0];
@@ -274,13 +287,16 @@ async function storeResult(
     return storageFailed(publicResult.job_reference);
   }
   const saved = await saveImage({ ...target, ...source });
+  const fileId = saved.metadata?.imageOriginalFileId ?? saved.file_id;
+  onStored?.(saved);
   return [
     JSON.stringify({
       ...publicResult,
       status: 'stored',
       delivery_status: 'stored',
-      file_id: saved.metadata?.imageOriginalFileId ?? saved.file_id,
+      file_id: fileId,
       display_file_id: saved.file_id,
+      image_reference: mcpImageReference(fileId),
       message:
         'Das Bild ist als nativer Anhang an der ursprünglichen Ergebnisnachricht gespeichert.',
     }),
@@ -552,15 +568,21 @@ export function createMCPImageInvoker({
           ? args.image_reference
           : undefined;
       const image =
-        typeof reference === 'string' ? request?.mediaCompletedImages?.get(reference) : undefined;
+        typeof reference === 'string'
+          ? resolveMCPCompletedImage(request?.mediaCompletedImages, reference)
+          : undefined;
       const fileIds = request?.mediaInputFileIds ?? [];
-      if (!image && (reference != null || fileIds.length === 0)) {
+      if (reference != null && !image) return lookupError(toolName, 'image_reference_unavailable');
+      if (!image && fileIds.length === 0) {
         return lookupError(toolName, 'image_input_unavailable');
       }
       try {
         imageInput = await deps.loadInput(scope, fileIds, config, signal, image);
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
+        if (error instanceof MCPImageInputTooLargeError) {
+          return lookupError(toolName, 'image_input_too_large');
+        }
       }
       if (!imageInput) return lookupError(toolName, 'image_input_unavailable');
       if (attachmentMode === 'read') {
@@ -678,6 +700,16 @@ export function createMCPImageInvoker({
           },
           deps.saveImage,
           invocation.options?.signal,
+          (image) => {
+            const request = invocation.requestScopedConnections;
+            if (!request || request.cleanupStarted) return;
+            addMCPCompletedImage(
+              (request.mediaCompletedImages ??= new Map()),
+              { ...image, toolCallId },
+              conversationId,
+              messageId,
+            );
+          },
         );
       } catch (error) {
         if (expiresAt == null || !enqueuePickup) throw error;
