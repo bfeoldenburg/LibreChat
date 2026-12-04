@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 import '@testing-library/jest-dom/extend-expect';
+import { createInstance } from 'i18next';
+import { initReactI18next } from 'react-i18next';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import UsagePopover from '../Popover';
 
@@ -35,6 +37,15 @@ const openByHover = () => {
 };
 
 describe('Context usage popover', () => {
+  beforeAll(async () => {
+    await createInstance()
+      .use(initReactI18next)
+      .init({
+        lng: 'de',
+        resources: { de: { translation: { com_ui_close: 'Schließen' } } },
+      });
+  });
+
   beforeEach(() => {
     jest.useFakeTimers();
   });
@@ -61,6 +72,20 @@ describe('Context usage popover', () => {
     fireEvent.pointerLeave(card, { pointerType: 'mouse' });
     settle();
 
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('lets the user dismiss a pinned card and reopen it with the gauge', () => {
+    renderPopover();
+    const gauge = screen.getByTestId('token-usage');
+
+    fireEvent.click(gauge);
+    fireEvent.click(screen.getByRole('button', { name: 'Schließen' }));
+    settle();
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(gauge);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 

@@ -417,7 +417,8 @@ const agentToolDefinitions: Record<string, ToolRegistryDefinition> = {
   },
   [WebSearchToolDefinition.name]: {
     name: WebSearchToolDefinition.name,
-    description: WebSearchToolDefinition.description,
+    description:
+      'Real-time search. Use once per reply unless instructed otherwise. Cite results with the anchors in the system instructions.',
     schema: WebSearchToolDefinition.schema as unknown as ExtendedJsonSchema,
     toolType: 'builtin',
   },

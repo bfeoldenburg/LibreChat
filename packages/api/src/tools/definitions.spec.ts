@@ -36,8 +36,10 @@ describe('definitions.ts', () => {
       throw new Error('Expected web_search tool definition to be registered');
     }
 
-    expect(definition.description).toBe(WebSearchToolDefinition.description);
-    expect(definition.description).toMatch(/search/i);
+    expect(definition.schema).toEqual(WebSearchToolDefinition.schema);
+    expect(definition.description).toContain('Use once per reply');
+    expect(definition.description).toContain('anchors in the system instructions');
+    expect(definition.description).not.toContain('\\ue202');
     expect(definition.description.length).toBeLessThanOrEqual(MAX_PROVIDER_TOOL_DESCRIPTION_LENGTH);
   });
 

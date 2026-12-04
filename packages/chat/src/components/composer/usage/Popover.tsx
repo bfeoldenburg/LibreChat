@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cn } from '@librechat/client';
+import { X } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
+import { Button, cn, useLocalize } from '@librechat/client';
 import type { ReactNode } from 'react';
 
 /** Hover pacing: a brief intent delay so sweeping past the gauge doesn't pop
@@ -46,6 +47,7 @@ export default function UsagePopover({
   trigger,
   children,
 }: UsagePopoverProps): React.JSX.Element {
+  const localize = useLocalize();
   const popover = Ariakit.usePopoverStore({ placement: 'top' });
   const popoverOpen = Ariakit.useStoreState(popover, 'open');
   const disclosureRef = useRef<HTMLButtonElement>(null);
@@ -207,7 +209,19 @@ export default function UsagePopover({
           'data-[leave]:translate-y-1 data-[leave]:scale-95 data-[leave]:opacity-0',
         )}
       >
-        <div className={cn(CARD, wide ? CARD_WIDE : CARD_NARROW)}>{children}</div>
+        <div className={cn(CARD, wide ? CARD_WIDE : CARD_NARROW)}>
+          <div className="bg-surface-secondary sticky top-0 z-10 flex justify-end">
+            <Ariakit.PopoverDismiss
+              store={popover}
+              render={<Button type="button" variant="ghost" size="icon-sm" />}
+              aria-label={localize('com_ui_close')}
+              onClick={cancelTimers}
+            >
+              <X aria-hidden="true" />
+            </Ariakit.PopoverDismiss>
+          </div>
+          {children}
+        </div>
       </Ariakit.Popover>
     </>
   );

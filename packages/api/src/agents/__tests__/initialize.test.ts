@@ -1,8 +1,7 @@
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
 /**
- * Stub `buildBashExecutionToolDescription` since the installed SDK version
- * may pre-date the export. Kept as a partial mock so `Providers` and the
- * rest of the namespace come through `jest.requireActual`.
+ * Stub the read_file schema. Keep the rest of the SDK namespace available via
+ * `jest.requireActual`.
  */
 jest.mock('@librechat/agents', () => ({
   ...jest.requireActual('@librechat/agents'),
@@ -20,17 +19,6 @@ jest.mock('@librechat/agents', () => ({
     },
     responseFormat: 'content',
   },
-  BashExecutionToolDefinition: {
-    name: 'bash_tool',
-    description: 'bash',
-    schema: { type: 'object', properties: {} },
-  },
-  buildBashExecutionToolDescription: ({
-    enableToolOutputReferences,
-  }: {
-    enableToolOutputReferences?: boolean;
-  } = {}): string =>
-    enableToolOutputReferences === true ? 'bash {{tool<idx>turn<turn>}}' : 'bash',
 }));
 
 import { Providers } from '@librechat/agents';

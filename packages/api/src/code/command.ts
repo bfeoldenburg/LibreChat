@@ -3,7 +3,6 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS } from 'librechat-data-provider';
 import {
   BashExecutionToolDefinition,
-  BashToolOutputReferencesGuide,
   createBashProgrammaticToolCallingTool,
 } from '@librechat/agents';
 import type {
@@ -98,9 +97,36 @@ export const ATTACHED_WORKSPACE_NATIVE_SANDBOX_BASH_DESCRIPTION: string = `${ATT
 ${ATTACHED_WORKSPACE_NATIVE_SANDBOX_SCRATCH}
 ${ATTACHED_WORKSPACE_BASH_RULES}`;
 
-const bashSchema = BashExecutionToolDefinition.schema as {
-  properties?: NonNullable<LCTool['parameters']>['properties'];
-};
+const BASH_OUTPUT_REFERENCES = `Insert a successful tool result verbatim with \`{{tool<idx>turn<turn>}}\` in command or args. Get the key from \`[ref: …]\` or \`_ref\`. Insertion omits that metadata. For arbitrary text use a quoted heredoc with a delimiter absent from the payload, e.g. \`wc -c << 'EOF'\\n{{tool0turn0}}\\nEOF\`.
+Unknown keys abort before execution. Correct the key or fetch the result again. Prefix a placeholder with one backslash to prevent substitution or with two to keep a backslash before a substituted result.`;
+
+const SANDBOX_BASH_USAGE = `Run Bash in an isolated sandbox without network access. Returns stdout/stderr. Shell state, /tmp and background processes are call-local. Write files needed later to /mnt/data with recognized extensions in the producing call. Failed runs save no new files. Generated files are delivered automatically. Omit download links. Use heredoc or printf for multiline files and python3 -c or a heredoc for Python. Never run malicious commands.`;
+
+export function buildSandboxBashDescription(
+  enableToolOutputReferences: boolean,
+  statefulSessions: boolean,
+): string {
+  const description = statefulSessions
+    ? `${SANDBOX_BASH_USAGE}\n\nCalls share a warm machine where /mnt/data persists until the machine resets.`
+    : SANDBOX_BASH_USAGE;
+  return enableToolOutputReferences ? `${description}\n\n${BASH_OUTPUT_REFERENCES}` : description;
+}
+
+const bashSchema = BashExecutionToolDefinition.schema;
+
+export const SANDBOX_BASH_SCHEMA: NonNullable<LCTool['parameters']> = Object.freeze({
+  ...bashSchema,
+  required: [...bashSchema.required],
+  properties: {
+    ...bashSchema.properties,
+    command: {
+      ...bashSchema.properties.command,
+      description:
+        'Bash command or script. Prior /mnt/data files can be modified. Print all results the user should see with echo, printf, or cat. Repeat input code only when asked.',
+    },
+  },
+});
+
 const attachedCommandSchema: NonNullable<LCTool['parameters']> = {
   ...bashSchema.properties?.command,
   type: 'string',
@@ -330,9 +356,7 @@ export function buildAttachedWorkspaceBashDescription(
     ...(detachedCommands ? [ATTACHED_WORKSPACE_DETACHED_BACKGROUND] : []),
     ATTACHED_WORKSPACE_BASH_RULES,
   ].join('\n');
-  const description = enableToolOutputReferences
-    ? `${base}\n\n${BashToolOutputReferencesGuide}`
-    : base;
+  const description = enableToolOutputReferences ? `${base}\n\n${BASH_OUTPUT_REFERENCES}` : base;
   return (
     description +
     (environment

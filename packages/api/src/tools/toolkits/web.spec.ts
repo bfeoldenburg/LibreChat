@@ -17,8 +17,17 @@ describe('web search context', () => {
   it('guides the model to answer directly when a search is not warranted', () => {
     const context = buildWebSearchContext();
 
-    expect(context).toContain('respond directly without searching');
-    expect(context).toContain('current, real-time, or otherwise beyond your own knowledge');
+    expect(context).toContain('when requested or when facts are current or uncertain');
+    expect(context).toContain('Otherwise answer directly');
+  });
+
+  it('keeps literal citation escapes and punctuation guidance in the system prompt', () => {
+    const context = buildWebSearchContext();
+
+    expect(context).toContain('after punctuation');
+    expect(context).toContain('Statement.\\ue202turn0search0');
+    expect(context).toContain('\\ue200\\ue202turn0search0\\ue202turn0news1\\ue201');
+    expect(context).toContain('\\ue203Cited text.\\ue204\\ue202turn0search0');
   });
 
   it('builds dynamic context from the supplied conversation anchor', () => {

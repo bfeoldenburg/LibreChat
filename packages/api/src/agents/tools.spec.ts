@@ -1,7 +1,7 @@
 /**
  * `@librechat/agents` may ship without the skill-flavored tool definitions on
- * older installed versions. Stub them so `registerCodeExecutionTools` (which
- * consumes only the three exports below) can be exercised deterministically.
+ * older installed versions. Stub the skill definitions so their upgrades can
+ * be exercised deterministically.
  * Mirrors the same pattern used in `__tests__/skills.test.ts`.
  */
 jest.mock('@librechat/agents', () => ({
@@ -44,35 +44,15 @@ CONSTRAINTS:
       required: ['skillName'],
     },
   },
-  BashExecutionToolDefinition: {
-    name: 'bash_tool',
-    description: 'bash',
-    schema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string' },
-        args: { type: 'array', items: { type: 'string' } },
-      },
-      required: ['command'],
-    },
-  },
-  BashToolOutputReferencesGuide: '{{tool<idx>turn<turn>}}',
-  /**
-   * Deterministic stub mirroring the SDK's `buildBashExecutionToolDescription`:
-   * appends an LLM-facing reference-syntax marker only when
-   * `enableToolOutputReferences` is true.
-   */
-  buildBashExecutionToolDescription: ({
-    enableToolOutputReferences,
-  }: {
-    enableToolOutputReferences?: boolean;
-  } = {}): string =>
-    enableToolOutputReferences === true ? 'bash {{tool<idx>turn<turn>}}' : 'bash',
 }));
 
 import fs from 'fs';
 import path from 'path';
-import { CODE_EXECUTION_TOOLS, ReadFileToolDefinition } from '@librechat/agents';
+import {
+  BashExecutionToolDefinition,
+  CODE_EXECUTION_TOOLS,
+  ReadFileToolDefinition,
+} from '@librechat/agents';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import { CODE_WORKSPACE_OPERATIONS, Constants } from 'librechat-data-provider';
 import {
@@ -918,15 +898,13 @@ describe('registerCodeExecutionTools', () => {
       const readFile = result.toolDefinitions.find((d) => d.name === 'read_file');
       expect(readFile?.description).toContain('code-sandbox');
       expect(readFile?.description).toContain('/mnt/data/');
-      expect(readFile?.description).toContain('Do not run ls/find');
-      expect(readFile?.description).toContain('only retained files under /mnt/data');
-      expect(readFile?.description).toContain('$HOME');
-      expect(readFile?.description).toContain('/tmp');
-      expect(readFile?.description).toContain('global installs');
-      expect(readFile?.description).toContain('background processes are call-local');
-      expect(readFile?.description).toContain('truncates around 256KB');
-      expect(readFile?.description).toContain('png, jpeg, gif, and webp images');
-      expect(readFile?.description).toContain('filesystem discovery');
+      expect(readFile?.description).toContain('Skip ls/find for known paths');
+      expect(readFile?.description).toContain(
+        'only retained /mnt/data files survive between calls',
+      );
+      expect(readFile?.description).toContain('truncates near 256KB');
+      expect(readFile?.description).toContain('PNG, JPEG, GIF, and WebP return as images');
+      expect(readFile?.description).toContain('bash_tool for discovery');
       expect(readFile?.description).not.toContain('{skillName}');
       expect(readFile?.description).not.toContain('SKILL.md');
       expect(JSON.stringify(readFile?.parameters)).not.toContain('{skillName}');
@@ -1259,6 +1237,20 @@ describe('registerCodeExecutionTools', () => {
           ...attachedNativeSandboxWithoutRefs.toolDefinitions,
         ]),
       ).toBeLessThanOrEqual(TOOL_DESCRIPTION_ADVISORY_MAX_LENGTH);
+
+      const withRefs = skillAwareWithRefs.toolDefinitions.find(({ name }) => name === 'bash_tool');
+      const withoutRefs = codeOnlyWithoutRefs.toolDefinitions.find(
+        ({ name }) => name === 'bash_tool',
+      );
+      expect(withRefs?.description).toContain("wc -c << 'EOF'\\n{{tool0turn0}}\\nEOF");
+      expect(withoutRefs?.description).not.toContain('{{tool');
+      expect(withRefs?.parameters).toEqual({
+        ...BashExecutionToolDefinition.schema,
+        properties: {
+          ...BashExecutionToolDefinition.schema.properties,
+          command: { type: 'string', description: expect.stringContaining('Print all results') },
+        },
+      });
     });
   });
 

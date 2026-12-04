@@ -5,7 +5,6 @@ import {
   BashExecutionToolDefinition,
   ReadFileToolDefinition,
   SkillToolDefinition,
-  buildBashExecutionToolDescription,
 } from '@librechat/agents';
 import {
   Tools,
@@ -26,6 +25,8 @@ import type {
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { ReachableAgent } from './traversal';
 import {
+  SANDBOX_BASH_SCHEMA,
+  buildSandboxBashDescription,
   buildAttachedWorkspaceBashSchema,
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
@@ -570,11 +571,7 @@ const READ_FILE_DEF: LCTool = Object.freeze({
   responseFormat: ReadFileToolDefinition.responseFormat,
 }) as LCTool;
 
-const CODE_READ_FILE_DESCRIPTION = `Read a known code-sandbox file. Text is line-numbered and truncates around 256KB; png, jpeg, gif, and webp images return as visual content.
-
-Use paths returned by tool output, just written, or under /mnt/data/. Do not run ls/find to rediscover known paths. Use bash_tool for binary or large files, transforms, metadata, and filesystem discovery.
-
-For managed execution, only retained files under /mnt/data reach later calls. $HOME, /tmp, $TMPDIR, shell/environment state, cwd, global installs, and background processes are call-local.
+const CODE_READ_FILE_DESCRIPTION = `Read a known code-sandbox path from tool output, a recent write, or /mnt/data/. Skip ls/find for known paths. Text has line numbers and truncates near 256KB. PNG, JPEG, GIF, and WebP return as images. Use bash_tool for discovery, metadata, transforms, or large or binary files. In managed execution, only retained /mnt/data files survive between calls.
 
 ${READ_FILE_RANGE_INSTRUCTIONS}`;
 
@@ -1157,17 +1154,6 @@ export function isFileAuthoringToolDefinition(def: LCTool | undefined): boolean 
   return false;
 }
 
-/**
- * The `bash_tool` description varies along exactly one axis — whether
- * the LLM-facing `{{tool<idx>turn<turn>}}` reference syntax guide is
- * appended — so two frozen module-level singletons cover every call
- * site. Both are shaped identically to the legacy `BASH_TOOL_DEF`
- * constant; only `description` differs. Sharing references across
- * every agent init avoids per-call `Object.freeze` + SDK
- * `buildBashExecutionToolDescription` work, matching the no-allocation
- * intent of the original constant while keeping the per-agent gate
- * behavior introduced for tool-output references.
- */
 function createBashToolDef(
   enableToolOutputReferences: boolean,
   statefulSessions = false,
@@ -1179,10 +1165,6 @@ function createBashToolDef(
   workspaceNativeSandbox = false,
   workspaceDetachedCommands = false,
 ): LCTool {
-  /* Passed as a variable (not an inline literal) so the extra
-   * `statefulSessions` key stays assignable against pinned SDK versions
-   * whose builder predates it (ignored at runtime there). */
-  const descriptionOpts = { enableToolOutputReferences, statefulSessions };
   return Object.freeze({
     name: BashExecutionToolDefinition.name,
     toolType: 'builtin',
@@ -1193,15 +1175,15 @@ function createBashToolDef(
           workspaceNativeSandbox,
           workspaceDetachedCommands,
         )
-      : buildBashExecutionToolDescription(descriptionOpts),
-    parameters: (workspaceTools
+      : buildSandboxBashDescription(enableToolOutputReferences, statefulSessions),
+    parameters: workspaceTools
       ? buildAttachedWorkspaceBashSchema(
           workspaceCommandTimeoutMaxMs,
           workspaceEnvironment,
           workspaceLinkedWorktrees,
           workspaceCommandTimeoutDefaultMs,
         )
-      : BashExecutionToolDefinition.schema) as unknown as LCTool['parameters'],
+      : SANDBOX_BASH_SCHEMA,
   }) as LCTool;
 }
 
