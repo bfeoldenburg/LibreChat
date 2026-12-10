@@ -9,6 +9,7 @@ const {
   MAX_SUBAGENT_RUN_CONFIGS,
   Constants,
   ErrorTypes,
+  Tools,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
@@ -3811,6 +3812,51 @@ describe('initializeClient — subagent loading', () => {
     expect(getEndpointModelsConfig).not.toHaveBeenCalled();
     await validations[1].getEndpointModels('openai');
     expect(getEndpointModelsConfig).toHaveBeenCalledWith(req, 'openai');
+  });
+
+  it('initializes a saved subagent with the parent tool selection from the YAML allowlists', async () => {
+    await createViewableAgent(SUBAGENT_ID);
+    const endpointOption = makeEndpointOption();
+    const parent = await endpointOption.agent;
+    parent.tools = [Tools.execute_code, 'search_mcp_bfe-wissen', 'generate_mcp_bfe-medien'];
+    const primaryConfig = makePrimaryConfig({
+      subagents: {
+        enabled: true,
+        allowSelf: false,
+        agent_ids: [SUBAGENT_ID],
+        inherit: { tools: ['bash_tool'], mcpServers: ['bfe-wissen'] },
+      },
+    });
+    primaryConfig.toolDefinitions = [
+      { name: 'bash_tool', toolType: 'builtin' },
+      { name: 'search_mcp_bfe-wissen', toolType: 'mcp', serverName: 'bfe-wissen' },
+      { name: 'generate_mcp_bfe-medien', toolType: 'mcp', serverName: 'bfe-medien' },
+    ];
+    mockInitializeAgent
+      .mockResolvedValueOnce(primaryConfig)
+      .mockResolvedValueOnce(makeSubagentConfig(SUBAGENT_ID));
+
+    await initializeClient({
+      req: makeSubagentReq(),
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption,
+    });
+    await agentClientArgs.agent.lazySubagentConfigs[0].resolve({
+      signal: new AbortController().signal,
+      parentAgentId: PRIMARY_ID,
+    });
+
+    expect(mockInitializeAgent.mock.calls[1][0].agent).toEqual(
+      expect.objectContaining({
+        id: SUBAGENT_ID,
+        tools: [Tools.execute_code, 'search_mcp_bfe-wissen'],
+      }),
+    );
+    expect([...capturedToolExecuteOptions.subagentToolScope.tools.keys()]).toEqual([
+      'bash_tool',
+      'search_mcp_bfe-wissen',
+    ]);
   });
 
   it('preserves subagent tool context for ON_TOOL_EXECUTE (Codex P1 regression guard)', async () => {

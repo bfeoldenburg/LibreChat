@@ -1027,12 +1027,21 @@ export type AgentSubagentGraph = {
   result_agent_id: string;
 };
 
+export type SubagentToolInheritance = {
+  /** Model-facing tool names to forward from the parent. */
+  tools: string[];
+  /** Configured server names to forward from the parent. */
+  mcpServers: string[];
+};
+
 export type AgentSubagentsConfig = {
   enabled?: boolean;
   /** When true (default), the agent may spawn itself in an isolated context. */
   allowSelf?: boolean;
   /** Share current-turn files with authorized descendants. Off unless explicitly enabled. */
   shareFiles?: boolean;
+  /** Server-side model spec policy for the parent's tool surface. */
+  inherit?: SubagentToolInheritance;
   /** Specific agents that may be spawned as subagents. */
   agent_ids?: string[];
   /** Explicit saved-agent teams that may be spawned as bounded child graphs. */

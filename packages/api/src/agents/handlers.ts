@@ -61,6 +61,7 @@ import type { ArtifactDeliveryFailure } from '~/files/code';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
 import type { WorkspaceEditMatching } from '~/code/edits';
+import type { SubagentToolScope } from './subagentTools';
 import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
@@ -154,6 +155,7 @@ import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './sk
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { getInheritedSubagentToolScope } from './subagentTools';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
@@ -291,6 +293,8 @@ export function createOwnedToolEndHandler(
 }
 
 export interface ToolExecuteOptions {
+  /** Model-spec ceiling for tools executed by a child of the configured parent. */
+  subagentToolScope?: SubagentToolScope;
   /** Host observer, called only after authoring has bound an authorized identity. */
   onSkillAuthored?: (binding: Pick<AuthoredSkillBinding, 'name' | 'id' | 'primed'>) => void;
   /** Host-captured authority ceiling, never runnable/model metadata. */
@@ -5672,6 +5676,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     runSignal: hostRunSignal,
     foregroundRunId,
     loadTools,
+    subagentToolScope,
     toolEndCallback,
     attachedCommandStepIds,
     eventActorDetachedAction,
@@ -5735,6 +5740,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
           }
         ).callerCapabilityProjection,
       );
+      const inherited = getInheritedSubagentToolScope(subagentToolScope, executionContext);
+      const inheritedDirect =
+        inherited == null ? undefined : new Set(callerCapabilityProjection?.directToolNames);
       /** Optional per-call channel (agents SDK > 3.2.33); cast keeps older
        * installed SDK typings compiling until the release lands. */
       const onResult = (
@@ -5770,7 +5778,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const preloadedNameBlocks = new Map<ToolCallRequest, ToolExecuteResult>();
             const allowedToolCalls: ToolCallRequest[] = [];
             for (const tc of toolCalls) {
-              const filteredName = filteredToolArgumentsResult(tc, sourceReq, undefined);
+              const filteredName =
+                inherited != null &&
+                (!inherited.tools.has(tc.name) || !inheritedDirect?.has(tc.name))
+                  ? errorResult(tc, 'This tool is unavailable in this subagent execution.')
+                  : filteredToolArgumentsResult(tc, sourceReq, undefined);
               if (filteredName != null) {
                 preloadedNameBlocks.set(tc, filteredName);
               } else {

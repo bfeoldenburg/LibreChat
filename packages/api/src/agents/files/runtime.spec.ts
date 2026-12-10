@@ -5,7 +5,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 import { z } from 'zod';
-import { ImageDetail } from 'librechat-data-provider';
+import { ImageDetail, Constants } from 'librechat-data-provider';
 import { Run, InMemorySubagentTaskStore } from '@librechat/agents';
 import { tool } from '@librechat/agents/langchain/tools';
 import type { LCTool, SubagentExecutionContext } from '@librechat/agents';
@@ -13,6 +13,7 @@ import type { StructuredToolInterface } from '@librechat/agents/langchain/tools'
 import type { RunFileSession } from './session';
 import * as runtime from './runtime';
 import { createRun } from '../run';
+import { selectInheritedAgentToolKeys, selectInheritedSubagentTools } from '../subagentTools';
 
 type RunAgent = Parameters<typeof createRun>[0]['agents'][number];
 
@@ -22,6 +23,7 @@ interface BuiltAgentInput {
   tools?: StructuredToolInterface[];
   toolDefinitions?: Array<{ name: string }>;
   subagentConfigs?: Array<{
+    self?: boolean;
     agentInputs?: BuiltAgentInput;
     agents?: BuiltAgentInput[];
   }>;
@@ -142,6 +144,46 @@ async function create(
 
 describe('run file SDK bridge', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it('passes the parent allowlists to a self-copy and preserves child file publication', async () => {
+    const definitions: LCTool[] = [
+      { name: 'bash_tool', toolType: 'builtin' },
+      { name: 'web_search', toolType: 'builtin' },
+      { name: 'search_mcp_bfe-wissen', toolType: 'mcp', serverName: 'bfe-wissen' },
+      { name: 'generate_mcp_bfe-medien', toolType: 'mcp', serverName: 'bfe-medien' },
+    ];
+    const policy = { tools: ['bash_tool', 'unavailable_tool'], mcpServers: ['bfe-wissen'] };
+    const config = await create(makeSession(), [
+      agent('parent', {
+        subagents: { enabled: true, allowSelf: true, shareFiles: true, inherit: policy },
+        toolDefinitions: definitions,
+        toolRegistry: new Map(definitions.map((tool) => [tool.name, tool])),
+      }),
+    ]);
+
+    const parent = config.graphConfig.agents[0];
+    expect(parent.toolDefinitions?.map((tool) => tool.name)).toEqual(
+      definitions.map((tool) => tool.name),
+    );
+    const copy = parent.subagentConfigs?.[0];
+    expect(copy?.self).not.toBe(true);
+    expect(copy?.agentInputs?.toolDefinitions?.map((tool) => tool.name)).toEqual([
+      'bash_tool',
+      'search_mcp_bfe-wissen',
+    ]);
+    expect(copy?.agentInputs?.graphTools?.map((tool) => tool.name)).toEqual([
+      'list_run_files',
+      'publish_artifact',
+    ]);
+    const knowledge = `${Constants.mcp_all}${Constants.mcp_delimiter}bfe-wissen`;
+    const media = `${Constants.mcp_all}${Constants.mcp_delimiter}bfe-medien`;
+    expect(
+      selectInheritedAgentToolKeys(
+        ['execute_code', 'web_search', knowledge, media],
+        selectInheritedSubagentTools({ toolDefinitions: definitions }, policy),
+      ),
+    ).toEqual(['execute_code', knowledge]);
+  });
 
   it('registers callable tools on parent and explicit children only for an active session', async () => {
     const session = makeSession();

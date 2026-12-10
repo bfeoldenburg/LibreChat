@@ -57,6 +57,10 @@ const {
   getScheduleMCPExecution,
   getMCPRequestContext,
   createSubagentCodeRouting,
+  getInheritedSubagentToolScope,
+  restrictSubagentToolRegistry,
+  selectInheritedAgentToolKeys,
+  selectInheritedSubagentTools,
   hasEntityEmbeddings,
 } = require('@librechat/api');
 const {
@@ -491,6 +495,10 @@ const initializeClientWithProvider = async ({
         getRoutedToolContext(agentId, executionContext) ??
         runFileBindings.getContext(agentId, executionContext) ??
         {};
+      const inheritedToolScope = getInheritedSubagentToolScope(
+        toolExecuteOptions.subagentToolScope,
+        executionContext,
+      );
       logger.debug(`[ON_TOOL_EXECUTE] ctx found: ${!!ctx.userMCPAuthMap}, agent: ${ctx.agent?.id}`);
       logger.debug(`[ON_TOOL_EXECUTE] toolRegistry size: ${ctx.toolRegistry?.size ?? 'undefined'}`);
 
@@ -507,7 +515,9 @@ const initializeClientWithProvider = async ({
           agentId,
           executionContext,
         ),
-        toolRegistry: ctx.toolRegistry,
+        toolRegistry: inheritedToolScope
+          ? restrictSubagentToolRegistry(ctx.toolRegistry, inheritedToolScope.tools)
+          : ctx.toolRegistry,
         callerCapabilityProjection,
         backgroundToolNames: ctx.backgroundToolNames,
         intentToolNames: ctx.intentToolNames,
@@ -848,6 +858,18 @@ const initializeClientWithProvider = async ({
       getRoleByName: db.getRoleByName,
     },
   );
+  const toolInheritance = primaryConfig.subagents?.inherit;
+  const subagentToolScope =
+    toolInheritance == null
+      ? undefined
+      : {
+          parentId: primaryConfig.id,
+          tools: selectInheritedSubagentTools(primaryConfig, toolInheritance),
+        };
+  toolExecuteOptions.subagentToolScope = subagentToolScope;
+  const inheritedAgentToolKeys = subagentToolScope
+    ? selectInheritedAgentToolKeys(primaryAgent.tools ?? [], subagentToolScope.tools)
+    : undefined;
 
   /** Price emitted usage with the primary agent's resolved endpoint config so
    *  custom-endpoint agents reflect configured rates (mirrors the AgentClient
@@ -1390,6 +1412,10 @@ const initializeClientWithProvider = async ({
     if (!validation.isValid) {
       throw new Error(validation.error?.message ?? `Subagent ${agentId} failed model validation.`);
     }
+    if (inheritedAgentToolKeys != null && context.parentAgentId === primaryConfig.id) {
+      agent = { ...agent, tools: inheritedAgentToolKeys, tool_options: primaryAgent.tool_options };
+      codeFlags = getSubagentCodeFlags(agent);
+    }
     const placement = await waitForAbort(
       subagentCodeRouting.place({
         agent,
@@ -1563,7 +1589,7 @@ const initializeClientWithProvider = async ({
         if (skippedAgentIds.has(subagentId) || nextAncestors.has(subagentId)) return null;
         const existing =
           subagentId === primaryConfig.id ? primaryConfig : agentConfigs.get(subagentId);
-        if (existing) {
+        if (existing && !(inheritedAgentToolKeys != null && agent.id === primaryConfig.id)) {
           if (subagentId !== primaryConfig.id) {
             assertSubagentGraphRoom(subagentId);
             subagentGraphIds.add(subagentId);

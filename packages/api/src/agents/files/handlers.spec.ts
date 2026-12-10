@@ -29,7 +29,12 @@ const identity: SubagentExecutionContext = {
   ],
 };
 
-function setup(context?: Partial<CodeExecutionContext>, toolName = 'execute_code') {
+function setup(
+  context?: Partial<CodeExecutionContext>,
+  toolName = 'execute_code',
+  scope?: ToolExecuteOptions['subagentToolScope'],
+  projection?: ToolExecuteBatchRequest['callerCapabilityProjection'],
+) {
   const signal = new AbortController().signal;
   const calls: string[] = [];
   const prepareTools = jest.fn(async () => {
@@ -96,6 +101,7 @@ function setup(context?: Partial<CodeExecutionContext>, toolName = 'execute_code
     return result;
   };
   const handler = createToolExecuteHandler({
+    subagentToolScope: scope,
     runFiles: { isActive: () => true, prepareTools, withCodeExecution },
     loadTools,
     provisionFiles,
@@ -116,6 +122,7 @@ function setup(context?: Partial<CodeExecutionContext>, toolName = 'execute_code
       const request = {
         agentId: 'worker',
         executionContext,
+        callerCapabilityProjection: projection,
         configurable: { run_id: 'run', executionContext: { inherited: true } },
         metadata: { run_id: 'run', executionContext: { inherited: true } },
         toolCalls,
@@ -138,6 +145,39 @@ function setup(context?: Partial<CodeExecutionContext>, toolName = 'execute_code
 }
 
 describe('shared-file event execution identity', () => {
+  it('rejects tools absent from either the inherited scope or the live child graph', async () => {
+    const projection = {
+      version: 1 as const,
+      directToolNames: ['execute_code'],
+      directOnlyToolNames: ['execute_code'],
+      codeExecutionToolNames: [],
+      codeExecutionOnlyToolNames: [],
+    };
+    const scope = {
+      parentId: 'parent',
+      tools: new Map([['execute_code', { name: 'execute_code' }]]),
+    };
+    const allowed = setup(undefined, 'execute_code', scope, projection);
+    const outsideScope = setup(
+      undefined,
+      'execute_code',
+      { ...scope, tools: new Map() },
+      projection,
+    );
+    const absentFromChild = setup(undefined, 'execute_code', scope, {
+      ...projection,
+      directToolNames: [],
+      directOnlyToolNames: [],
+    });
+
+    expect((await allowed.execute())[0].status).toBe('success');
+    for (const test of [outsideScope, absentFromChild]) {
+      expect((await test.execute())[0].status).toBe('error');
+      expect(test.provisionFiles).not.toHaveBeenCalled();
+      expect(test.loadTools).not.toHaveBeenCalled();
+    }
+  });
+
   it('authorizes before provisioning and overwrites inherited tool and artifact identities', async () => {
     const test = setup();
     expect((await test.execute())[0].status).toBe('success');

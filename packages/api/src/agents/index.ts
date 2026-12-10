@@ -94,6 +94,7 @@ export * from './triggers';
 export * from './activityLabels';
 export * from './activityPhases';
 export * from './subagentDelivery';
+export * from './subagentTools';
 export * from './view';
 export * from './tasks';
 export { backgroundTaskRegistry, registerBackgroundTaskShutdown } from './background';

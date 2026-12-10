@@ -115,14 +115,15 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
-  ASK_USER_QUESTION_TOOL_NAME,
-  createAskUserQuestionTool,
-} from '~/agents/hitl/askUserQuestionTool';
-import {
+  PUBLISH_ARTIFACT_TOOL,
   createRunFileTools,
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
+import {
+  ASK_USER_QUESTION_TOOL_NAME,
+  createAskUserQuestionTool,
+} from '~/agents/hitl/askUserQuestionTool';
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
@@ -130,6 +131,7 @@ import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hi
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
+import { restrictSubagentTools, selectInheritedSubagentTools } from './subagentTools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
@@ -1814,6 +1816,7 @@ function createLazySubagentConfig(
   depth: number,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
   onResolvedAgent?: (agent: RunAgent) => void,
+  allowNested = true,
 ): SubagentConfig {
   const resolveInputs = async (context: SubagentResolveContext): Promise<AgentInputs> => {
     if (context.signal.aborted) {
@@ -1835,18 +1838,20 @@ function createLazySubagentConfig(
       configCount: 1,
       rootAgentIds: [resolvedChild.id],
     };
-    const grandchildConfigs = buildSubagentConfigs(
-      resolvedChild,
-      childInputs,
-      toInput,
-      resolutionState,
-      agentsEConfig,
-      ancestors,
-      depth,
-      prebuiltGraphInputs,
-      false,
-      onResolvedAgent,
-    );
+    const grandchildConfigs = allowNested
+      ? buildSubagentConfigs(
+          resolvedChild,
+          childInputs,
+          toInput,
+          resolutionState,
+          agentsEConfig,
+          ancestors,
+          depth,
+          prebuiltGraphInputs,
+          false,
+          onResolvedAgent,
+        )
+      : [];
     if (grandchildConfigs.length > 0) {
       childInputs.subagentConfigs = grandchildConfigs;
     }
@@ -1859,7 +1864,7 @@ function createLazySubagentConfig(
       child.description ??
       `Delegate a subtask to the ${child.name ?? child.id} agent in an isolated context.`,
     configId: child.configId,
-    allowNested: true,
+    allowNested,
     maxTurns: resolveSubagentMaxTurns(agentsEConfig, child),
     resolveAgentInputs: (context) =>
       child.settle == null
@@ -2103,57 +2108,68 @@ function buildSubagentConfigs(
 
   const configs: SubagentConfigEntry[] = [];
   const allowSelf = agent.subagents.allowSelf !== false;
+  const allowNested = agent.subagents.inherit?.tools.includes(Constants.SUBAGENT) ?? true;
+  const inherited =
+    agent.subagents.inherit == null
+      ? undefined
+      : selectInheritedSubagentTools(agentInput, agent.subagents.inherit);
+  const toChildInput: typeof toInput =
+    inherited == null
+      ? toInput
+      : (child, options) => restrictSubagentTools(toInput(child, options), inherited);
+  const childGraphInputs =
+    inherited != null && prebuiltGraphInputs != null
+      ? new Map(
+          [...prebuiltGraphInputs].map(([id, input]) => [
+            id,
+            restrictSubagentTools(input, inherited),
+          ]),
+        )
+      : prebuiltGraphInputs;
 
   if (allowSelf) {
     const selfName = agentInput.name ?? agent.name ?? 'self';
     countSubagentConfig(state);
-    /**
-     * Self-spawn reuses the parent's AgentInputs. When the parent has
-     * background or host-injected intent tools, provide a sanitized copy so
-     * the isolated child — which runs the direct/child-graph path rather
-     * than the host interceptors — doesn't advertise `run_in_background` /
-     * `check_background_task` or an injected `intent` param its direct tool
-     * invocations would forward to tools that never declared it. The
-     * resolver keeps a provided `agentInputs` even with `self: true`.
-     */
-    const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
-    const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
-    const sanitizedToolRegistry = stripIntentFromToolRegistry(
-      stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
-      agent.intentToolNames,
-    );
-    configs.push({
-      self: true,
+    const needsExplicitInputs =
+      inherited != null ||
+      agentInput.graphTools?.some((tool) => tool.name === PUBLISH_ARTIFACT_TOOL);
+    const config: SubagentConfig = {
       type: SELF_SUBAGENT_TYPE,
       name: selfName,
       description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
-      /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
       maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
-      ...(hasBackground || hasInjectedIntent
-        ? {
-            agentInputs: {
-              ...agentInput,
-              toolDefinitions: shareDeferredDefinitions(
-                stripIntentFromToolDefinitions(
-                  stripBackgroundFromToolDefinitions(
-                    agentInput.toolDefinitions,
-                    agent.backgroundToolNames,
-                  ),
-                  agent.intentToolNames,
-                ),
-                sanitizedToolRegistry,
+    };
+    if (needsExplicitInputs) {
+      // The SDK drops all graphTools on its self-spawn path. Rebuild the inputs
+      // in child mode so the copy gets its own publication tools.
+      config.agentInputs = buildIsolatedAgentInputs(agent, toChildInput);
+    } else {
+      config.self = true;
+      const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
+      const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
+      if (hasBackground || hasInjectedIntent) {
+        const registry = stripIntentFromToolRegistry(
+          stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
+          agent.intentToolNames,
+        );
+        config.agentInputs = {
+          ...agentInput,
+          toolDefinitions: shareDeferredDefinitions(
+            stripIntentFromToolDefinitions(
+              stripBackgroundFromToolDefinitions(
+                agentInput.toolDefinitions,
+                agent.backgroundToolNames,
               ),
-              /** `registerBackgroundTaskTool` mutates the parent registry after
-               * configs are built. Detach its self-child snapshot so the host
-               * poll tool cannot appear there through that shared Map. */
-              toolRegistry:
-                detachedTasksEnabled && sanitizedToolRegistry != null
-                  ? new Map(sanitizedToolRegistry)
-                  : sanitizedToolRegistry,
-            },
-          }
-        : {}),
-    });
+              agent.intentToolNames,
+            ),
+            registry,
+          ),
+          // The parent adds its background poll tool to the original registry later.
+          toolRegistry: detachedTasksEnabled && registry != null ? new Map(registry) : registry,
+        };
+      }
+    }
+    configs.push(config);
   }
 
   /** Cycle-safety: include the current agent in `ancestors` before
@@ -2174,7 +2190,7 @@ function buildSubagentConfigs(
     const childDepth = depth + 1;
     assertSubagentDepth(childDepth, child.id);
     countSubagentConfig(state);
-    const childInputs = buildIsolatedAgentInputs(child, toInput);
+    const childInputs = buildIsolatedAgentInputs(child, toChildInput);
     /**
      * Recursively resolve the child's own spawn targets so multi-level
      * delegation (A → B → C) works. Without this, a child whose own
@@ -2183,18 +2199,20 @@ function buildSubagentConfigs(
      * `subagentConfigs`, and that only runs for the outer agents in
      * `agents[]`. Cycle-safe via `nextAncestors`.
      */
-    const grandchildConfigs = buildSubagentConfigs(
-      child,
-      childInputs,
-      toInput,
-      state,
-      agentsEConfig,
-      nextAncestors,
-      childDepth,
-      prebuiltGraphInputs,
-      detachedTasksEnabled,
-      onResolvedAgent,
-    );
+    const grandchildConfigs = allowNested
+      ? buildSubagentConfigs(
+          child,
+          childInputs,
+          toChildInput,
+          state,
+          agentsEConfig,
+          nextAncestors,
+          childDepth,
+          childGraphInputs,
+          detachedTasksEnabled,
+          onResolvedAgent,
+        )
+      : [];
     if (grandchildConfigs.length > 0) {
       childInputs.subagentConfigs = grandchildConfigs;
     }
@@ -2206,7 +2224,7 @@ function buildSubagentConfigs(
         `Delegate a subtask to the ${child.name ?? child.id} agent in an isolated context.`,
       agentInputs: childInputs,
       /** Preserve the child's resolved subagent configs when the SDK builds its isolated graph. */
-      allowNested: true,
+      allowNested,
       /** Honor each child agent's own resolved recursion limit. */
       maxTurns: resolveSubagentMaxTurns(agentsEConfig, child),
     });
@@ -2222,12 +2240,13 @@ function buildSubagentConfigs(
     configs.push(
       createLazySubagentConfig(
         child,
-        toInput,
+        toChildInput,
         agentsEConfig,
         nextAncestors,
         childDepth,
-        prebuiltGraphInputs,
+        childGraphInputs,
         onResolvedAgent,
+        allowNested,
       ),
     );
   }
@@ -2247,7 +2266,7 @@ function buildSubagentConfigs(
       description: definition.description,
       agents: memberConfigs.map(
         (member) =>
-          prebuiltGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toInput),
+          childGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toChildInput),
       ),
       /**
        * The persisted API accepts `excludeResults: false` as the explicit

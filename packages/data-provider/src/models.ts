@@ -113,6 +113,13 @@ export const modelSpecSubagentsSchema = z
     enabled: z.boolean().optional(),
     allowSelf: z.boolean().optional(),
     shareFiles: z.boolean().optional(),
+    inherit: z
+      .object({
+        tools: z.array(z.string().trim().min(1)).default([]),
+        mcpServers: z.array(z.string().trim().min(1)).default([]),
+      })
+      .strict()
+      .optional(),
     agent_ids: z.array(z.string()).optional(),
   })
   .superRefine((subagents, ctx) => {
